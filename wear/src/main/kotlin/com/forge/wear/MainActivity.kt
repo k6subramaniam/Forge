@@ -2,66 +2,111 @@ package com.forge.wear
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.wear.compose.material.MaterialTheme
-import androidx.wear.compose.material.Scaffold
-import androidx.wear.compose.material.Text
-import androidx.wear.compose.material.TimeText
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.forge.wear.theme.ForgeWearTheme
+import com.forge.wear.ui.ExercisePickerScreen
+import com.forge.wear.ui.LoggerExercise
+import com.forge.wear.ui.RestTimerScreen
+import com.forge.wear.ui.SetLoggerScreen
+import com.forge.wear.ui.StartScreen
+import com.forge.wear.ui.SummaryScreen
+import com.forge.wear.ui.describe
+import com.forge.wear.workout.WatchUi
+import com.forge.wear.workout.WorkoutViewModel
 
 class MainActivity : ComponentActivity() {
+    private val workout: WorkoutViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             ForgeWearTheme {
-                WearWorkoutApp()
+                WearWorkoutApp(workout)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        workout.onResume()
     }
 }
 
 /**
- * Watch home: until a real session is loaded there is nothing to log, so the
- * watch says exactly that — no placeholder workout, no fabricated ghost target.
- * The set logger and rest timer screens stay in this module, ready to be
- * driven by the real session.
- *
- * TODO(Phase 1): drive this from a real WorkoutSession (start/freeform,
- * exercise progression, session summary with PRs from :core's PrDetector),
- * persist sets to Room on the watch, and sync to the phone over the Data
- * Layer (blueprint 3.6). The logger's ghost target then comes from the
- * phone's last-performance record for the lift — real history only.
+ * The watch flow (blueprint 3.1): start today's plan or a freeform session,
+ * log sets with rest between them, finish, and the session goes to the phone.
+ * Screens are state in, events out; [WorkoutViewModel] holds the session.
  */
 @Composable
-fun WearWorkoutApp() {
-    Scaffold(timeText = { TimeText() }) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = "No workout loaded",
-                style = MaterialTheme.typography.title3,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = "Start one on your phone",
-                style = MaterialTheme.typography.body2,
-                color = MaterialTheme.colors.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
+fun WearWorkoutApp(viewModel: WorkoutViewModel = viewModel()) {
+    val ui by viewModel.ui.collectAsState()
+    var picking by remember { mutableStateOf(false) }
+
+    when (val screen = ui) {
+        WatchUi.Loading -> Unit
+        is WatchUi.Idle -> StartScreen(
+            lookup = screen.lookup,
+            canStartFreeform = screen.canStartFreeform,
+            onStart = viewModel::startSession,
+        )
+        is WatchUi.Active -> {
+            val current = screen.current
+            val rest = screen.rest
+            when {
+                // One rest screen per logged set, so each starts fresh.
+                rest != null -> key(screen.state.setHistory.size) {
+                    RestTimerScreen(
+                        initialState = rest,
+                        nextLabel = current?.let { "Next: ${it.exercise.name} · set ${it.loggedSets.size + 1}" }
+                            ?: "Next: finish or add an exercise",
+                        onRestFinished = viewModel::restFinished,
+                    )
+                }
+                picking -> ExercisePickerScreen(
+                    menu = screen.menu,
+                    onPick = { id ->
+                        picking = false
+                        viewModel.addExercise(id)
+                    },
+                    onCancel = { picking = false },
+                )
+                else -> SetLoggerScreen(
+                    exercise = current?.let {
+                        LoggerExercise(
+                            name = it.exercise.name,
+                            ghostTarget = screen.ghost?.let { set -> "Last time: ${describe(set)}" },
+                            setNumber = it.loggedSets.size + 1,
+                            targetSets = it.prescription.targetSets,
+                        )
+                    },
+                    weightKg = screen.weightKg,
+                    reps = screen.reps,
+                    hasLoggedSets = screen.hasLoggedSets,
+                    canAddExercise = screen.menu.isNotEmpty(),
+                    onWeightChange = viewModel::adjustWeight,
+                    onRepsChange = viewModel::adjustReps,
+                    onCompleteSet = { viewModel.completeSet() },
+                    onPainSet = { viewModel.completeSet(painReported = true) },
+                    onUndo = viewModel::undoLastSet,
+                    onSkip = viewModel::skipExercise,
+                    onAddExercise = { picking = true },
+                    onFinish = viewModel::finishSession,
+                )
+            }
         }
+        is WatchUi.Finished -> SummaryScreen(
+            summary = screen.summary,
+            handedOver = screen.handedOver,
+            onDone = viewModel::dismissSummary,
+        )
     }
 }
