@@ -242,6 +242,30 @@ class CoachContextsTest {
         assertTrue(text.contains("Calories: 330 of 2600 kcal"), text)
         assertTrue(text.contains("Vitamin D: 2 µg of 15 µg reference (13%)"), text)
         assertTrue(text.contains("Persistent gap: Vitamin D — low on 3 of 3 well-covered days"), text)
+        assertFalse(text.contains("photo estimate"), text)
+    }
+
+    @Test
+    fun `evening context labels photo-estimated totals as estimates`() {
+        val estimate = FoodLogEntry(
+            id = "photo-1",
+            timestamp = Instant.parse("2026-11-11T19:00:00Z"),
+            meal = MealType.DINNER,
+            name = "Pasta (photo estimate)",
+            source = FoodSource.PHOTO_ESTIMATE,
+            quantityGrams = 350.0,
+            nutrientsPer100g = NutrientValues(caloriesKcal = 160.0, proteinGrams = 6.0, carbsGrams = 30.0, fatGrams = 2.0),
+        )
+        val totals = DietLog.summarise(listOf(chickenEntry("e1", "2026-11-11T12:30:00Z"), estimate), today, zone)
+        assertTrue(totals.hasEstimates)
+        val comparison = DietLog.compare(
+            totals,
+            MacroTargets(caloriesKcal = 2600, proteinGrams = 170, fatGrams = 72, carbGrams = 318, fibreGrams = 36),
+        )
+        val text = CoachContexts.evening(totals, comparison).render(WeightUnit.LB)
+        assertTrue(text.contains("Estimates: 1 of 2 entries are photo estimates"), text)
+        // 330 kcal of chicken + 560 kcal estimated pasta.
+        assertTrue(text.contains("Calories: 890 of 2600 kcal — 1710 kcal remaining (includes photo estimates)."), text)
     }
 
     @Test

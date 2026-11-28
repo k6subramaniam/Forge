@@ -164,6 +164,14 @@ data class EveningDietContext(
 
     override fun render(unit: WeightUnit): String = buildString {
         appendLine("EVENING DIET CHECK-IN — ${totals.date}")
+        if (totals.hasEstimates) {
+            // The coach only sees this text, so the estimate label has to travel in it.
+            appendLine(
+                "Estimates: ${totals.entries.count { it.isEstimate }} of ${totals.entryCount} entries are " +
+                    "photo estimates, so today's totals are approximate. Present them as estimates, never " +
+                    "as measured intake.",
+            )
+        }
         appendLine(nutrientLine("Calories", comparison.calories, "kcal"))
         appendLine(nutrientLine("Protein", comparison.protein, "g"))
         appendLine(nutrientLine("Fat", comparison.fat, "g"))
@@ -202,11 +210,12 @@ data class EveningDietContext(
             "$label: not reported today (target ${cmp.target} $unitLabel)."
         } else {
             val partial = if (cmp.isComplete) "" else " (partial — some entries did not report it)"
+            val estimated = if (totals.hasEstimates) " (includes photo estimates)" else ""
             val balance = when {
                 (cmp.overBy ?: 0.0) > 0.0 -> "${formatNumber(cmp.overBy ?: 0.0)} $unitLabel over"
                 else -> "${formatNumber(cmp.remaining ?: 0.0)} $unitLabel remaining"
             }
-            "$label: ${formatNumber(consumed)} of ${cmp.target} $unitLabel — $balance$partial."
+            "$label: ${formatNumber(consumed)} of ${cmp.target} $unitLabel — $balance$partial$estimated."
         }
     }
 

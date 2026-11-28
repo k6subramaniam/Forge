@@ -6,7 +6,7 @@ import com.forge.core.model.GoalProfile
 import com.forge.core.nutrition.MacroTargets
 import com.forge.core.onboarding.ExerciseExclusionMatcher
 import com.forge.core.onboarding.FunctionalConstraints
-import com.forge.core.onboarding.OnboardingGateResult
+import com.forge.core.onboarding.OnboardingCompletionResult
 import kotlin.math.abs
 import com.forge.core.text.singular
 
@@ -198,20 +198,22 @@ object GenerationValidator {
     // -- Workouts ---------------------------------------------------------
 
     /**
-     * Validates a generated workout against the gate's verdict and the
-     * functional constraints it produced. A red-flag-blocked (or otherwise
-     * not-yet-generatable) gate refuses the whole plan outright. Otherwise
+     * Validates a generated workout against the full onboarding verdict
+     * ([com.forge.core.onboarding.OnboardingGate.evaluateCompletion]) and the
+     * functional constraints its health gate produced. A red flag awaiting
+     * clearance, or any unfinished onboarding step (health screen, diet
+     * screen, coach setup), refuses the whole plan outright. Otherwise
      * every exercise must resolve against [library] and pass the shared
      * exclusion matcher, and every structured intensity intent must respect
      * the HR cap and the scale-down-only rule (blueprint 3.0).
      */
     fun validateWorkout(
         plan: GeneratedWorkoutPlan,
-        gate: OnboardingGateResult,
+        onboarding: OnboardingCompletionResult,
         library: List<Exercise> = ExerciseLibrary.all,
     ): GenerationValidationResult {
-        refused(gate)?.let { return it }
-        val constraints = gate.constraints
+        refused(onboarding)?.let { return it }
+        val constraints = onboarding.healthGate.constraints
         val findings = mutableListOf<ValidationFinding>()
 
         checkIntensity(
@@ -383,9 +385,9 @@ object GenerationValidator {
         plan: GeneratedMealPlan,
         profile: GoalProfile,
         targets: MacroTargets,
-        gate: OnboardingGateResult? = null,
+        onboarding: OnboardingCompletionResult,
     ): GenerationValidationResult {
-        if (gate != null) refused(gate)?.let { return it }
+        refused(onboarding)?.let { return it }
         val findings = mutableListOf<ValidationFinding>()
         val patternRules = DietaryPatternRules.forPattern(profile.dietaryPattern)
 
@@ -631,19 +633,24 @@ object GenerationValidator {
 
     // -- Shared helpers -------------------------------------------------------
 
-    private fun refused(gate: OnboardingGateResult): GenerationValidationResult.Refused? = when {
-        gate.planGenerationBlocked -> GenerationValidationResult.Refused(
-            reason = "Generation is refused: the onboarding health screen is blocked " +
-                "pending medical clearance, so no generated plan may be produced or " +
-                "shown (blueprint 3.0 red-flag rule).",
-            redFlagsPresent = gate.redFlagsPresent,
-        )
-        !gate.canGeneratePlans -> GenerationValidationResult.Refused(
-            reason = "Generation is refused: onboarding is not complete, and Forge " +
-                "generates nothing before the onboarding gate passes (blueprint 3.0).",
-            redFlagsPresent = gate.redFlagsPresent,
-        )
-        else -> null
+    /** A red flag is refused first; then any unfinished onboarding step. */
+    private fun refused(onboarding: OnboardingCompletionResult): GenerationValidationResult.Refused? {
+        val gate = onboarding.healthGate
+        return when {
+            gate.planGenerationBlocked -> GenerationValidationResult.Refused(
+                reason = "Generation is refused: the onboarding health screen is blocked " +
+                    "pending medical clearance, so no generated plan may be produced or " +
+                    "shown (blueprint 3.0 red-flag rule).",
+                redFlagsPresent = gate.redFlagsPresent,
+            )
+            !onboarding.canGeneratePlans -> GenerationValidationResult.Refused(
+                reason = "Generation is refused: onboarding is not complete (health screen, " +
+                    "diet screen and coach setup), and Forge generates nothing before the " +
+                    "onboarding gate passes (blueprint 3.0).",
+                redFlagsPresent = gate.redFlagsPresent,
+            )
+            else -> null
+        }
     }
 
     private fun resultOf(findings: List<ValidationFinding>): GenerationValidationResult {
@@ -727,21 +734,30 @@ object DietaryPatternRules {
         prohibitedDescription = "meat or poultry",
     )
 
+    /** Words that, directly before a pattern name, say the diet is not that pattern. */
+    private val negations = setOf("non", "not", "no", "never", "semi")
+
     /**
-     * The rules a free-text dietary pattern activates. "Vegan" wins over
-     * "vegetarian" when both appear (the stricter rule subsumes it);
+     * The rules a free-text dietary pattern activates. Pattern names are
+     * matched as whole words, and only when affirmed: a name directly after
+     * a negation ("non-vegetarian", "not vegan", "semi-vegetarian") activates
+     * nothing, since those diets aren't the pattern. "Vegan" wins over
+     * "vegetarian" when both are affirmed (the stricter rule subsumes it);
      * unrecognized patterns activate nothing — the validator does not guess
      * at rules it does not have.
      */
     fun forPattern(dietaryPattern: String?): List<DietaryPatternRule> {
         if (dietaryPattern.isNullOrBlank()) return emptyList()
-        val normalized = dietaryPattern.lowercase()
+        val tokens = canonicalTokens(dietaryPattern)
+        fun affirmed(vararg names: String) = tokens.indices.any { i ->
+            tokens[i] in names && (i == 0 || tokens[i - 1] !in negations)
+        }
         return buildList {
             when {
-                "vegan" in normalized -> add(vegan)
-                "vegetarian" in normalized -> add(vegetarian)
+                affirmed("vegan") -> add(vegan)
+                affirmed("vegetarian") -> add(vegetarian)
             }
-            if ("pescatarian" in normalized || "pescetarian" in normalized) add(pescatarian)
+            if (affirmed("pescatarian", "pescetarian")) add(pescatarian)
         }
     }
 }
