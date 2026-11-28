@@ -43,7 +43,8 @@ data class LoadAdjustment(
     /**
      * Signed % change for top-set weights (e.g. −5.0); 0.0 when loads are
      * untouched. On a [SessionAdjustmentKind.TECHNIQUE_SWAP] day it applies to
-     * the exercises outside [painPatterns], as does [setsToDropPerExercise].
+     * the exercises that aren't swapped (those outside [painPatterns] and
+     * [painExerciseIds]), as does [setsToDropPerExercise].
      */
     val topSetLoadDeltaPercent: Double,
     /** True only for [SessionAdjustmentKind.INCREASE_LOAD]: progress top sets by the 3.2 increments. */
@@ -52,7 +53,10 @@ data class LoadAdjustment(
     val setsToDropPerExercise: Int,
     /** True when recent pain changed the outcome versus the readiness table alone. */
     val painForcedConservative: Boolean,
-    /** Movement patterns with recent pain reports — the ones a technique swap applies to. */
+    /**
+     * Movement patterns with recent pain reports. A technique swap applies to
+     * these, and to the painful exercises themselves ([painExerciseIds]).
+     */
     val painPatterns: Set<MovementPattern>,
     /** Exercise ids with recent pain reports, including untagged ones whose pattern is unknown. */
     val painExerciseIds: Set<String>,
@@ -71,6 +75,12 @@ data class PainSignal(
     val exerciseIds: Set<String>,
     val patterns: Set<MovementPattern>,
     val mostRecentDate: LocalDate?,
+    /**
+     * The painful exercises in [exerciseIds] whose movement pattern couldn't be
+     * resolved (missing from the library, or untagged). Pattern matching can't
+     * rule them out of today's session; only today's exercise ids can.
+     */
+    val unresolvedExerciseIds: Set<String> = emptySet(),
 )
 
 /**
@@ -89,10 +99,13 @@ data class PainSignal(
  *
  * Two overlays outrank the table:
  * - **Pain.** Pain reported within [PAIN_RECENCY_DAYS] in a movement pattern
- *   that appears in today's session forces a technique swap for that pattern;
- *   when today's patterns are unknown, recent pain caps the day at a volume
- *   reduction instead. Pain in patterns today's session doesn't train
- *   changes nothing. Either way, pain blocks any increase outright.
+ *   that appears in today's session, or on an exercise in today's session,
+ *   forces a technique swap for it. Pain that can't be compared with today's
+ *   session caps the day at a volume reduction instead: today's patterns are
+ *   unknown, or a painful exercise has no known pattern and today's exercises
+ *   aren't known either. Pain that today's session is known not to touch
+ *   changes nothing. Either way, pain that touches or may touch today blocks
+ *   any increase.
  * - **Scale-down-only profiles** (blueprint 3.0: cardiovascular flags or
  *   HR-affecting medication, as the gate's
  *   [FunctionalConstraints.intensityMayOnlyScaleDown] expresses it) can never
@@ -138,6 +151,7 @@ object LoadAdjuster {
         val byId = library.associateBy { it.id }
         val exerciseIds = mutableSetOf<String>()
         val patterns = mutableSetOf<MovementPattern>()
+        val unresolved = mutableSetOf<String>()
         var mostRecent: LocalDate? = null
         for (completed in history) {
             if (!completed.session.isCompleted) continue
@@ -148,10 +162,11 @@ object LoadAdjuster {
             if (mostRecent == null || date > mostRecent) mostRecent = date
             for (set in painSets) {
                 exerciseIds += set.exerciseId
-                byId[set.exerciseId]?.tags?.pattern?.let { patterns += it }
+                val pattern = byId[set.exerciseId]?.tags?.pattern
+                if (pattern != null) patterns += pattern else unresolved += set.exerciseId
             }
         }
-        return PainSignal(exerciseIds, patterns, mostRecent)
+        return PainSignal(exerciseIds, patterns, mostRecent, unresolved)
     }
 
     /**
@@ -160,12 +175,17 @@ object LoadAdjuster {
      * @param sessionPatterns the movement patterns today's planned session
      * contains, when the caller knows them (from the prescription); empty
      * means "unknown", in which case recent pain applies its generic cap.
+     * @param sessionExerciseIds the exercise ids in today's planned session,
+     * when known; empty means "unknown". They match pain on exercises whose
+     * pattern is unknown ([PainSignal.unresolvedExerciseIds]), which patterns
+     * alone can't rule out of today's session.
      */
     fun recommend(
         readiness: ReadinessAssessment,
         constraints: FunctionalConstraints,
         pain: PainSignal = PainSignal(emptySet(), emptySet(), null),
         sessionPatterns: Set<MovementPattern> = emptySet(),
+        sessionExerciseIds: Set<String> = emptySet(),
     ): LoadAdjustment {
         val scaleDownOnly = constraints.intensityMayOnlyScaleDown
         var capped = false
@@ -183,27 +203,38 @@ object LoadAdjuster {
             ReadinessBand.DEPLETED -> SessionAdjustmentKind.REDUCE_VOLUME
         }
 
-        // The pain overlay: never an increase, and matched patterns swap outright.
-        // Pain in patterns today's session doesn't train changes nothing; pain
-        // whose patterns can't be compared (session unknown) caps the day at a
-        // volume reduction — unknown is treated cautiously, per blueprint 3.0.
+        // The pain overlay: never an increase, and matched pain swaps outright.
+        // Pain today's session is known not to touch changes nothing. Pain that
+        // can't be compared with today's session caps the day at a volume
+        // reduction: unknown is treated cautiously, per blueprint 3.0. That is
+        // the case when today's patterns are unknown, or when a painful exercise
+        // has no known pattern and today's exercise ids aren't known either.
         val painActive = pain.exerciseIds.isNotEmpty()
-        val painIntersectsSession = sessionPatterns.intersect(pain.patterns).isNotEmpty()
+        val swappedPatterns = sessionPatterns.intersect(pain.patterns)
+        val painIntersectsSession = swappedPatterns.isNotEmpty() ||
+            sessionExerciseIds.intersect(pain.exerciseIds).isNotEmpty()
+        val painUncomparable = painActive &&
+            (sessionPatterns.isEmpty() || (pain.unresolvedExerciseIds.isNotEmpty() && sessionExerciseIds.isEmpty()))
         val kindBeforePain = kind
         if (painActive) {
             kind = when {
                 painIntersectsSession -> SessionAdjustmentKind.TECHNIQUE_SWAP
-                sessionPatterns.isEmpty() &&
-                    kind.ordinal < SessionAdjustmentKind.REDUCE_VOLUME.ordinal ->
+                painUncomparable && kind.ordinal < SessionAdjustmentKind.REDUCE_VOLUME.ordinal ->
                     SessionAdjustmentKind.REDUCE_VOLUME
                 else -> kind
             }
         }
         val painForced = painActive && kind != kindBeforePain
-        // A technique swap only covers the painful patterns. Everything else
-        // still takes the readiness band's reduction (never its increase:
-        // pain rules that out for the whole day).
-        val reductionKind = if (kind == SessionAdjustmentKind.TECHNIQUE_SWAP) kindBeforePain else kind
+        // A technique swap only covers the painful patterns and exercises.
+        // Everything else still takes the readiness band's reduction (never its
+        // increase: pain rules that out for the whole day), and at least a
+        // volume reduction while some pain can't be compared with today.
+        val reductionKind = when {
+            kind != SessionAdjustmentKind.TECHNIQUE_SWAP -> kind
+            painUncomparable && kindBeforePain.ordinal < SessionAdjustmentKind.REDUCE_VOLUME.ordinal ->
+                SessionAdjustmentKind.REDUCE_VOLUME
+            else -> kindBeforePain
+        }
 
         val reason = buildString {
             append(
@@ -225,16 +256,23 @@ object LoadAdjuster {
                             "Readiness is DEPLETED — scale back: 5% off the loads and one set fewer per exercise."
                         }
                     SessionAdjustmentKind.TECHNIQUE_SWAP -> {
-                        val names = sessionPatterns.intersect(pain.patterns)
-                            .joinToString(", ") { it.name.lowercase().replace('_', ' ') }
-                        val rest = when (reductionKind) {
-                            SessionAdjustmentKind.REDUCE_TOP_SET_LOAD ->
+                        val where = if (swappedPatterns.isEmpty()) {
+                            "an exercise in today's session"
+                        } else {
+                            "today's " + swappedPatterns.joinToString(", ") { it.name.lowercase().replace('_', ' ') } + " work"
+                        }
+                        val rest = when {
+                            reductionKind == SessionAdjustmentKind.REDUCE_TOP_SET_LOAD ->
                                 "the rest proceeds with 5% off the top sets (readiness is STRAINED)."
-                            SessionAdjustmentKind.REDUCE_VOLUME ->
+                            reductionKind == SessionAdjustmentKind.REDUCE_VOLUME &&
+                                readiness.band == ReadinessBand.DEPLETED ->
                                 "the rest proceeds scaled back: 5% off the loads and one set fewer (readiness is DEPLETED)."
+                            reductionKind == SessionAdjustmentKind.REDUCE_VOLUME ->
+                                "the rest proceeds scaled back: 5% off the loads and one set fewer, since other " +
+                                    "recent pain can't be matched to today's exercises."
                             else -> "the rest proceeds."
                         }
-                        "Pain was reported in the last $PAIN_RECENCY_DAYS days in today's $names work — swap those lifts to technique work; $rest"
+                        "Pain was reported in the last $PAIN_RECENCY_DAYS days in $where — swap those lifts to technique work; $rest"
                     }
                 },
             )
