@@ -71,8 +71,9 @@ data class GeneratedMeal(
 
 /**
  * One day of a generated meal plan. [declaredCaloriesKcal] is the day's
- * stated total when the generator provides one; otherwise the validator
- * sums item calories, and can only do so when every item states them.
+ * stated total when the generator provides one. The validator sums item
+ * calories when every item states them; when only some do, their subtotal
+ * is still checked, since the day totals at least that much.
  */
 data class GeneratedMealDay(
     val label: String,
@@ -109,6 +110,9 @@ enum class ValidationRule {
 
     /** A day's declared total contradicts the calories its own items add up to. */
     CALORIE_TOTAL_MISMATCH,
+
+    /** An item, or a day's declared total, states negative calories. */
+    NEGATIVE_CALORIES,
 }
 
 /**
@@ -477,16 +481,45 @@ object GenerationValidator {
         findings: MutableList<ValidationFinding>,
     ) {
         val allItems = day.meals.flatMap { it.items }
-        val itemTotal = if (allItems.isNotEmpty() && allItems.all { it.caloriesKcal != null }) {
-            allItems.sumOf { it.caloriesKcal ?: 0 }
-        } else {
-            null
-        }
-        val declared = day.declaredCaloriesKcal
         val location = "${day.label} in '$planName'"
+
+        // Negative calories are invalid data, and summed they would offset real
+        // food. Each one is a violation, and is then treated as unstated.
+        allItems.filter { (it.caloriesKcal ?: 0) < 0 }.forEach { item ->
+            findings += violation(
+                rule = ValidationRule.NEGATIVE_CALORIES,
+                subject = item.name,
+                location = location,
+                reason = "'${item.name}' states ${item.caloriesKcal} kcal. Food can't have " +
+                    "negative calories, and counting them would hide real calories elsewhere " +
+                    "on ${day.label}.",
+                correction = "Give '${item.name}' its real calorie count and re-validate.",
+            )
+        }
+        val declaredRaw = day.declaredCaloriesKcal
+        if (declaredRaw != null && declaredRaw < 0) {
+            findings += violation(
+                rule = ValidationRule.NEGATIVE_CALORIES,
+                subject = day.label,
+                location = location,
+                reason = "${day.label} declares $declaredRaw kcal for the day, which can't be right.",
+                correction = "State ${day.label}'s real total, or leave it out, and re-validate.",
+            )
+        }
+
+        val stated = allItems.map { item -> item.caloriesKcal?.takeIf { it >= 0 } }
+        // The items that do state calories. Missing calories can't make these
+        // disappear: the day totals at least this much whatever the rest are.
+        val knownSubtotal = stated.sumOf { it ?: 0 }
+        val unstated = stated.count { it == null }
+        val itemTotal = if (allItems.isNotEmpty() && unstated == 0) knownSubtotal else null
+        val declared = declaredRaw?.takeIf { it >= 0 }
+
         // A declared total can't vouch for itself against the items it describes:
         // when they disagree, the plan is inconsistent and the items (what would
-        // actually be eaten) are what's judged against the target.
+        // actually be eaten) are what's judged against the target. With some
+        // items unstated, the declared total still can't be below what the
+        // stated ones already add up to.
         if (declared != null && itemTotal != null &&
             abs(declared - itemTotal) > CALORIE_TOTAL_MISMATCH_FRACTION * maxOf(declared, itemTotal)
         ) {
@@ -499,9 +532,51 @@ object GenerationValidator {
                 correction = "Make ${day.label}'s stated total match its items, or fix the " +
                     "item calories, and re-validate.",
             )
+        } else if (declared != null && itemTotal == null &&
+            knownSubtotal - declared > CALORIE_TOTAL_MISMATCH_FRACTION * knownSubtotal
+        ) {
+            findings += violation(
+                rule = ValidationRule.CALORIE_TOTAL_MISMATCH,
+                subject = day.label,
+                location = location,
+                reason = "${day.label} declares $declared kcal, but the items that state " +
+                    "calories already add up to $knownSubtotal kcal, before counting the " +
+                    "$unstated that don't. The day can't be trusted until the two agree.",
+                correction = "State calories for every item on ${day.label}, make the day's " +
+                    "total match them, and re-validate.",
+            )
         }
+
+        val lower = targets.caloriesKcal * (1.0 - CALORIE_TOLERANCE_FRACTION)
+        val upper = targets.caloriesKcal * (1.0 + CALORIE_TOLERANCE_FRACTION)
+        val band = "${lower.toInt()}–${upper.toInt()} kcal"
         val actual = itemTotal ?: declared
-        if (actual == null) {
+        if (actual != null && (actual < lower - EPSILON || actual > upper + EPSILON)) {
+            findings += violation(
+                rule = ValidationRule.CALORIES_OUT_OF_RANGE,
+                subject = day.label,
+                location = location,
+                reason = "${day.label} totals $actual kcal against a formula-set target of " +
+                    "${targets.caloriesKcal} kcal — outside the ±" +
+                    "${(CALORIE_TOLERANCE_FRACTION * 100).toInt()}% band " +
+                    "($band). Calorie targets come from " +
+                    "formulas, not the generating model.",
+                correction = "Rebalance ${day.label} to land within $band.",
+            )
+        } else if (itemTotal == null && knownSubtotal > upper + EPSILON) {
+            // The stated items alone are over the band: no unstated item can fix that.
+            findings += violation(
+                rule = ValidationRule.CALORIES_OUT_OF_RANGE,
+                subject = day.label,
+                location = location,
+                reason = "${day.label}'s items that state calories already add up to " +
+                    "$knownSubtotal kcal, before counting the $unstated that don't, against " +
+                    "a formula-set target of ${targets.caloriesKcal} kcal — above the ±" +
+                    "${(CALORIE_TOLERANCE_FRACTION * 100).toInt()}% band ($band).",
+                correction = "Rebalance ${day.label} to land within $band, with calories " +
+                    "stated for every item.",
+            )
+        } else if (actual == null) {
             findings += ValidationFinding(
                 severity = ValidationSeverity.WARNING,
                 rule = ValidationRule.UNVERIFIABLE_CALORIES,
@@ -512,23 +587,6 @@ object GenerationValidator {
                     "${targets.caloriesKcal} kcal target.",
                 correction = "State calories for every item on ${day.label}, or state " +
                     "the day's total, and re-validate.",
-            )
-            return
-        }
-        val lower = targets.caloriesKcal * (1.0 - CALORIE_TOLERANCE_FRACTION)
-        val upper = targets.caloriesKcal * (1.0 + CALORIE_TOLERANCE_FRACTION)
-        if (actual < lower - EPSILON || actual > upper + EPSILON) {
-            findings += violation(
-                rule = ValidationRule.CALORIES_OUT_OF_RANGE,
-                subject = day.label,
-                location = location,
-                reason = "${day.label} totals $actual kcal against a formula-set target of " +
-                    "${targets.caloriesKcal} kcal — outside the ±" +
-                    "${(CALORIE_TOLERANCE_FRACTION * 100).toInt()}% band " +
-                    "(${lower.toInt()}–${upper.toInt()} kcal). Calorie targets come from " +
-                    "formulas, not the generating model.",
-                correction = "Rebalance ${day.label} to land within " +
-                    "${lower.toInt()}–${upper.toInt()} kcal.",
             )
         }
     }

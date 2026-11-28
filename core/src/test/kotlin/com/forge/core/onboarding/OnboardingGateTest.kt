@@ -130,6 +130,19 @@ class OnboardingGateTest {
         val prompts = OnboardingGate.evaluate(profile).constraints.promptConstraints
         assertTrue(prompts.isNotEmpty())
         assertTrue(prompts.none { it.contains("diagnosed", ignoreCase = true) })
-        assertTrue(prompts.any { it.contains("ankle sprain", ignoreCase = true) })
+        // The user's own words stay on the device; only a functional rule says they exist.
+        assertTrue(prompts.none { it.contains("ankle sprain", ignoreCase = true) })
+        assertTrue(OnboardingGate.OWN_WORDS_LIMITATION_CONSTRAINT in prompts)
+    }
+
+    @Test
+    fun `free-text health answers never become prompt constraints`() {
+        val profile = cleanComplete.copy(
+            freeTextLimitations = "Diagnosed diabetes; taking metformin",
+            injuriesOrSurgeries = "Torn ACL repaired 2019",
+        )
+        val prompts = OnboardingGate.evaluate(profile).constraints.promptConstraints
+        assertEquals(listOf(OnboardingGate.OWN_WORDS_LIMITATION_CONSTRAINT), prompts)
+        assertTrue(OnboardingGate.evaluate(cleanComplete).constraints.promptConstraints.isEmpty())
     }
 }

@@ -44,7 +44,12 @@ data class FunctionalConstraints(
      */
     val heartRateCapPercentOfMax: Int?,
     val intensityMayOnlyScaleDown: Boolean,
-    /** Plain-language functional limitation statements, safe to send to the AI Coach. */
+    /**
+     * Plain-language functional limitation statements, safe to send to the AI
+     * Coach. Written by the gate: the health screen's free-text answers never
+     * appear here, only [OnboardingGate.OWN_WORDS_LIMITATION_CONSTRAINT] when
+     * either was filled in.
+     */
     val promptConstraints: List<String>,
 )
 
@@ -66,6 +71,16 @@ object OnboardingGate {
 
     /** Working-HR ceiling applied when any cardiovascular flag is present. */
     const val CARDIO_HR_CAP_PERCENT_OF_MAX = 85
+
+    /**
+     * The prompt constraint for a health screen whose free-text answers
+     * (further limitations, injuries or surgeries) were filled in. Those
+     * answers stay on the device; the coach only learns that they exist.
+     */
+    const val OWN_WORDS_LIMITATION_CONSTRAINT =
+        "The user has noted a further limitation or past injury in their own words, kept " +
+            "on their device. Before loading a movement they say bothers them, offer a " +
+            "substitute; never push through it."
 
     private fun exclusion(
         area: JointArea,
@@ -193,11 +208,11 @@ object OnboardingGate {
             if (profile.hasAsthma) {
                 add("Breathing limitation declared; favour longer rest intervals and avoid maximal breath-hold efforts.")
             }
-            if (profile.freeTextLimitations.isNotBlank()) {
-                add("User-declared limitation: ${profile.freeTextLimitations.trim()}")
-            }
-            if (profile.injuriesOrSurgeries.isNotBlank()) {
-                add("Injury/surgery history declared: ${profile.injuriesOrSurgeries.trim()}")
+            // The free-text answers are the user's own words and can say anything,
+            // diagnoses and medication included, so they never enter a prompt.
+            // Only the fact that something was declared does, as a functional rule.
+            if (profile.freeTextLimitations.isNotBlank() || profile.injuriesOrSurgeries.isNotBlank()) {
+                add(OWN_WORDS_LIMITATION_CONSTRAINT)
             }
         }
 
