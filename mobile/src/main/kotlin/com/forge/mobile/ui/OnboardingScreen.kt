@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,7 @@ import com.forge.core.model.UserPreferences
 import com.forge.core.onboarding.OnboardingGate
 import com.forge.core.onboarding.OnboardingGateResult
 import com.forge.mobile.data.ForgeRepository
+import kotlinx.coroutines.launch
 
 /**
  * Blueprint 3.0 as a flow: goal → body stats → health screen → diet screen → coach
@@ -65,8 +67,15 @@ private enum class OnboardingStep { GOAL, BODY, HEALTH, DIET, COACH, CLEARANCE }
 fun OnboardingScreen(
     repository: ForgeRepository,
     onFinished: () -> Unit,
+    /**
+     * Set when a launch finds a completed onboarding whose red flag still awaits
+     * clearance: the flow resumes on the clearance screen instead of step 1.
+     */
+    pendingClearance: OnboardingGateResult? = null,
 ) {
-    var step by remember { mutableStateOf(OnboardingStep.GOAL) }
+    var step by remember {
+        mutableStateOf(if (pendingClearance != null) OnboardingStep.CLEARANCE else OnboardingStep.GOAL)
+    }
 
     // Step 1 — goal
     var goal by remember { mutableStateOf(GoalType.BUILD_MUSCLE) }
@@ -103,7 +112,10 @@ fun OnboardingScreen(
     var coachNameText by remember { mutableStateOf("") }
     var coachTone by remember { mutableStateOf(CoachTone.SUPPORTIVE) }
 
-    var gateResult by remember { mutableStateOf<OnboardingGateResult?>(null) }
+    var gateResult by remember { mutableStateOf(pendingClearance) }
+    // True while a save is in flight, so a double tap can't write twice.
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     fun buildGoalProfile() = GoalProfile(
         goal = goal,
@@ -154,12 +166,33 @@ fun OnboardingScreen(
         // The full gate: health screen + completed diet screen + named coach.
         val goalProfile = buildGoalProfile()
         val preferences = buildPreferences()
-        val completion = OnboardingGate.evaluateCompletion(goalProfile, health, preferences)
-        gateResult = completion.healthGate
-        repository.saveOnboarding(goalProfile, health, preferences)
-        if (completion.healthGate.planGenerationBlocked) {
-            step = OnboardingStep.CLEARANCE
-        } else {
+        val gate = OnboardingGate.evaluateCompletion(goalProfile, health, preferences).healthGate
+        gateResult = gate
+        saving = true
+        scope.launch {
+            try {
+                repository.saveOnboarding(goalProfile, health, preferences)
+            } finally {
+                saving = false
+            }
+            if (gate.planGenerationBlocked) {
+                step = OnboardingStep.CLEARANCE
+            } else {
+                onFinished()
+            }
+        }
+    }
+
+    fun recordClearance() {
+        saving = true
+        scope.launch {
+            try {
+                repository.healthProfile()?.let { current ->
+                    repository.updateHealthProfile(current.copy(clearanceState = ClearanceState.OBTAINED))
+                }
+            } finally {
+                saving = false
+            }
             onFinished()
         }
     }
@@ -367,7 +400,7 @@ fun OnboardingScreen(
                         optionLabel = { it.toneLabel() },
                         onSelect = { coachTone = it },
                     )
-                    ContinueButton("Finish setup", enabled = coachNameText.isNotBlank()) { finishOnboarding() }
+                    ContinueButton("Finish setup", enabled = !saving && coachNameText.isNotBlank()) { finishOnboarding() }
                 }
 
                 OnboardingStep.CLEARANCE -> {
@@ -395,20 +428,18 @@ fun OnboardingScreen(
                         }
                     }
                     Button(
-                        onClick = {
-                            repository.healthProfile?.let { current ->
-                                repository.updateHealthProfile(
-                                    current.copy(clearanceState = ClearanceState.OBTAINED),
-                                )
-                            }
-                            onFinished()
-                        },
+                        onClick = { recordClearance() },
+                        enabled = !saving,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("I have obtained medical clearance")
                     }
                     OutlinedButton(
-                        onClick = { step = OnboardingStep.HEALTH },
+                        // A resumed clearance has no answers in memory to review, so it
+                        // restarts the flow; finishing it rewrites both profiles.
+                        onClick = {
+                            step = if (pendingClearance != null) OnboardingStep.GOAL else OnboardingStep.HEALTH
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Go back and review my answers")
