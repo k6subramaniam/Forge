@@ -363,6 +363,64 @@ class GenerationValidatorTest {
         assertTrue(GenerationValidator.validateMealPlan(rounded, goalProfile(), targets) is GenerationValidationResult.Valid)
     }
 
+    @Test
+    fun `stated item calories count even when another item states none`() {
+        // A 3500 kcal item plus one with no calories, the day declaring 2000.
+        // The unstated item can't bring the known 3500 back into the band.
+        val partial = mealPlanOf(
+            GeneratedMealItem("Pasta Bake", ingredients = listOf("pasta", "tomato", "cheese"), caloriesKcal = 3500),
+            GeneratedMealItem("Side Salad", ingredients = listOf("lettuce", "cucumber")),
+            declaredCaloriesKcal = 2000,
+        )
+        val result = invalid(GenerationValidator.validateMealPlan(partial, goalProfile(), targets))
+        assertEquals(
+            setOf(ValidationRule.CALORIE_TOTAL_MISMATCH, ValidationRule.CALORIES_OUT_OF_RANGE),
+            result.violations.map { it.rule }.toSet(),
+        )
+        assertTrue(result.violations.all { it.reason.contains("3500 kcal") }, result.violations.toString())
+
+        // With no declared total, the stated subtotal alone is over the band.
+        val undeclared = mealPlanOf(
+            GeneratedMealItem("Pasta Bake", ingredients = listOf("pasta", "tomato", "cheese"), caloriesKcal = 3500),
+            GeneratedMealItem("Side Salad", ingredients = listOf("lettuce", "cucumber")),
+        )
+        assertEquals(
+            listOf(ValidationRule.CALORIES_OUT_OF_RANGE),
+            invalid(GenerationValidator.validateMealPlan(undeclared, goalProfile(), targets)).violations.map { it.rule },
+        )
+
+        // A stated subtotal that fits under the declared total still lets it stand in.
+        val consistent = mealPlanOf(
+            GeneratedMealItem("Pasta Bake", ingredients = listOf("pasta", "tomato", "cheese"), caloriesKcal = 1500),
+            GeneratedMealItem("Side Salad", ingredients = listOf("lettuce", "cucumber")),
+            declaredCaloriesKcal = 2000,
+        )
+        assertTrue(GenerationValidator.validateMealPlan(consistent, goalProfile(), targets) is GenerationValidationResult.Valid)
+    }
+
+    @Test
+    fun `negative calories are rejected, not netted against real food`() {
+        // 3500 and -1500 net to 2000, matching both the declared total and the target.
+        val offset = mealPlanOf(
+            GeneratedMealItem("Pasta Bake", ingredients = listOf("pasta", "tomato", "cheese"), caloriesKcal = 3500),
+            GeneratedMealItem("Calorie Credit", ingredients = listOf("water"), caloriesKcal = -1500),
+            declaredCaloriesKcal = 2000,
+        )
+        val violations = invalid(GenerationValidator.validateMealPlan(offset, goalProfile(), targets)).violations
+        assertEquals("Calorie Credit", violations.single { it.rule == ValidationRule.NEGATIVE_CALORIES }.subject)
+        // The real food is still judged: 3500 kcal is over the band.
+        assertTrue(violations.any { it.rule == ValidationRule.CALORIES_OUT_OF_RANGE && it.reason.contains("3500 kcal") })
+
+        val negativeDay = mealPlanOf(
+            GeneratedMealItem("Light Soup", ingredients = listOf("vegetable broth", "carrots")),
+            declaredCaloriesKcal = -2000,
+        )
+        assertEquals(
+            ValidationRule.NEGATIVE_CALORIES,
+            invalid(GenerationValidator.validateMealPlan(negativeDay, goalProfile(), targets)).violations.single().rule,
+        )
+    }
+
     // -- Regeneration guidance --------------------------------------------------
 
     @Test
