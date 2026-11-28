@@ -213,4 +213,57 @@ class LoadAdjustmentTest {
         )
         assertEquals(setOf(MovementPattern.HORIZONTAL_PRESS), LoadAdjuster.recentPain(history, today, zone).patterns)
     }
+
+    @Test
+    fun `pain on an exercise with no known pattern is never read as untouched by today`() {
+        // "ex-custom" isn't in the library, so its pattern can't be resolved.
+        val start = Instant.parse("2026-11-08T09:00:00Z")
+        val squat = ExerciseLibrary.squat
+        val history = listOf(
+            CompletedSession(
+                WorkoutSession(id = "s", startTime = start, endTime = start.plusSeconds(3600)),
+                listOf(
+                    SetEntry("s-1", "s", "ex-custom", "Custom Press", 1, 40.0, 10, timestamp = start, painReported = true),
+                    SetEntry("s-2", "s", squat.id, squat.name, 2, 100.0, 5, timestamp = start, painReported = true),
+                ),
+            ),
+        )
+        val signal = LoadAdjuster.recentPain(history, today, zone)
+        assertEquals(setOf("ex-custom"), signal.unresolvedExerciseIds)
+        assertEquals(setOf(MovementPattern.SQUAT), signal.patterns)
+
+        val unresolvedOnly = PainSignal(setOf("ex-custom"), emptySet(), today, unresolvedExerciseIds = setOf("ex-custom"))
+        val press = setOf(MovementPattern.HORIZONTAL_PRESS)
+
+        // Today's patterns are known but its exercises aren't: the painful
+        // exercise may be in today's session, so no increase.
+        val unknownExercises = LoadAdjuster.recommend(readiness(ReadinessBand.PRIMED), unflagged, unresolvedOnly, press)
+        assertEquals(SessionAdjustmentKind.REDUCE_VOLUME, unknownExercises.kind)
+        assertFalse(unknownExercises.applyOverloadIncrementToTopSets)
+        assertTrue(unknownExercises.painForcedConservative)
+
+        // Today's exercises are known and don't include it: nothing changes.
+        val notToday = LoadAdjuster.recommend(
+            readiness(ReadinessBand.PRIMED), unflagged, unresolvedOnly, press, sessionExerciseIds = setOf("ex-bench-press"),
+        )
+        assertEquals(SessionAdjustmentKind.INCREASE_LOAD, notToday.kind)
+
+        // Today's exercises include it: it swaps, matched by id.
+        val inSession = LoadAdjuster.recommend(
+            readiness(ReadinessBand.PRIMED), unflagged, unresolvedOnly, press, sessionExerciseIds = setOf("ex-custom"),
+        )
+        assertEquals(SessionAdjustmentKind.TECHNIQUE_SWAP, inSession.kind)
+        assertTrue(inSession.reason.contains("an exercise in today's session"), inSession.reason)
+        assertEquals(0.0, inSession.topSetLoadDeltaPercent, 0.0)
+
+        // Mixed: squat pain swaps the squats; the unmatched custom pain keeps
+        // the rest of a PRIMED day scaled back rather than increased.
+        val mixed = LoadAdjuster.recommend(
+            readiness(ReadinessBand.PRIMED), unflagged, signal, setOf(MovementPattern.SQUAT, MovementPattern.HORIZONTAL_PRESS),
+        )
+        assertEquals(SessionAdjustmentKind.TECHNIQUE_SWAP, mixed.kind)
+        assertEquals(LoadAdjuster.REDUCED_LOAD_PERCENT, mixed.topSetLoadDeltaPercent, 0.0)
+        assertEquals(LoadAdjuster.REDUCED_SETS_PER_EXERCISE, mixed.setsToDropPerExercise)
+        assertTrue(mixed.reason.contains("can't be matched"), mixed.reason)
+    }
 }
