@@ -44,6 +44,23 @@ class SessionStore(dir: File) {
         write(recordsFile, ForgeWire.encodeRecords(records))
     }
 
+    /**
+     * The session to resume at start-up, or null. A journal whose session is
+     * already in the outbox was finished: the app died after the outbox write
+     * and before the journal was cleared. That finish is the committed one, so
+     * the journal is cleared rather than resumed. Resuming it would let the
+     * same session be edited and sent again.
+     */
+    fun readResumableJournal(): SessionJournal? {
+        val journal = readJournal() ?: return null
+        if (File(outboxDir, "${journal.sessionId}.json").exists()) {
+            Log.i(TAG, "Session ${journal.sessionId} was already finished; not resuming it")
+            writeJournal(null)
+            return null
+        }
+        return journal
+    }
+
     /** The session in progress, or null. An unreadable journal is set aside (kept for diagnosis), not deleted. */
     fun readJournal(): SessionJournal? {
         if (!journalFile.baseFile.exists()) return null

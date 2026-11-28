@@ -107,7 +107,7 @@ class WorkoutViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             localRecords = withContext(io) { store.readRecords() }
-            val saved = withContext(io) { store.readJournal() }
+            val saved = withContext(io) { store.readResumableJournal() }
             if (saved != null) resume(saved) else showIdle()
             ioScope.launch { deliverOutbox() }
             link.plans().collect { latest ->

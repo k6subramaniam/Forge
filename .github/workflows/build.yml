@@ -43,6 +43,9 @@ jobs:
       - name: Unit tests (:mobile storage, Robolectric)
         run: gradle :mobile:testDebugUnitTest --stacktrace
 
+      - name: Unit tests (:wear session storage, Robolectric)
+        run: gradle :wear:testDebugUnitTest --stacktrace
+
       - name: Assemble debug (:mobile and :wear)
         run: gradle :mobile:assembleDebug :wear:assembleDebug --stacktrace
 
@@ -92,4 +95,5 @@ jobs:
           path: |
             core/build/reports/tests/test
             mobile/build/reports/tests/testDebugUnitTest
+            wear/build/reports/tests/testDebugUnitTest
           if-no-files-found: ignore
