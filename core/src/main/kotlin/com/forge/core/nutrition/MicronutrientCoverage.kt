@@ -72,11 +72,18 @@ data class MicroCoverage(
      * Share of the day's intake (by known calories) coming from entries that
      * report this nutrient, 0..1 — how much of the day actually carried data
      * for it. Falls back to the share of entries when no entry reports
-     * calories at all.
+     * calories at all. Entries in [entriesOfUnknownSize] are outside this
+     * share, which is why any of them leaves the nutrient UNKNOWN.
      */
     val calorieCoverage: Double,
     val entriesReporting: Int,
     val entriesTotal: Int,
+    /**
+     * Entries that report neither their calories nor this nutrient. How much
+     * of the day they were can't be known, so while any remain the nutrient
+     * is not judged: they could be most of what was eaten.
+     */
+    val entriesOfUnknownSize: Int,
     val status: MicroStatus,
 )
 
@@ -104,7 +111,7 @@ data class MicroGapReport(
  * weeks running").
  *
  * The central honesty rule: a nutrient is only ever judged on the part of the
- * day that reported it. MyFitnessPal-sourced days report no micronutrients at
+ * day that reported it, and only when the rest of the day's size is known. MyFitnessPal-sourced days report no micronutrients at
  * all, so their verdicts are UNKNOWN — a data gap, not a dietary one — and
  * only adequately-covered days count toward a persistent gap.
  */
@@ -162,6 +169,7 @@ object MicronutrientCoverage {
     private fun assess(entries: List<FoodLogEntry>, nutrient: Micronutrient): MicroCoverage {
         var intakeSum = 0.0
         var reporting = 0
+        var unknownSize = 0
         var coveredCalories = 0.0
         var knownCalories = 0.0
         for (entry in entries) {
@@ -175,6 +183,8 @@ object MicronutrientCoverage {
             if (kcal != null) {
                 knownCalories += kcal
                 if (amount != null) coveredCalories += kcal
+            } else if (amount == null) {
+                unknownSize++
             }
         }
         val coverage = when {
@@ -185,7 +195,7 @@ object MicronutrientCoverage {
         val intake = if (reporting > 0) intakeSum else null
         val percent = intake?.let { it / nutrient.referenceIntake * 100.0 }
         val status = when {
-            coverage < MIN_CALORIE_COVERAGE || intake == null -> MicroStatus.UNKNOWN
+            coverage < MIN_CALORIE_COVERAGE || intake == null || unknownSize > 0 -> MicroStatus.UNKNOWN
             intake < LOW_FRACTION_OF_REFERENCE * nutrient.referenceIntake -> MicroStatus.LOW
             else -> MicroStatus.OK
         }
@@ -196,6 +206,7 @@ object MicronutrientCoverage {
             calorieCoverage = coverage,
             entriesReporting = reporting,
             entriesTotal = entries.size,
+            entriesOfUnknownSize = unknownSize,
             status = status,
         )
     }
