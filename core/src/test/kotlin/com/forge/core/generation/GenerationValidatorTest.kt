@@ -6,12 +6,15 @@ import com.forge.core.model.EquipmentAccess
 import com.forge.core.model.ExperienceLevel
 import com.forge.core.model.GoalProfile
 import com.forge.core.model.GoalType
+import com.forge.core.model.CoachProfile
 import com.forge.core.model.HealthProfile
+import com.forge.core.model.UserPreferences
 import com.forge.core.model.JointArea
 import com.forge.core.model.Sex
 import com.forge.core.nutrition.MacroTargets
 import com.forge.core.onboarding.ExerciseExclusion
 import com.forge.core.onboarding.FunctionalConstraints
+import com.forge.core.onboarding.OnboardingCompletionResult
 import com.forge.core.onboarding.OnboardingGate
 import com.forge.core.onboarding.OnboardingGateResult
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -28,7 +31,18 @@ class GenerationValidatorTest {
 
     // -- Fixtures -----------------------------------------------------------
 
-    private fun gate(profile: HealthProfile): OnboardingGateResult = OnboardingGate.evaluate(profile)
+    private val coached = UserPreferences(coach = CoachProfile("Atlas"))
+
+    /** The full onboarding verdict for [profile], with the diet screen and coach setup done. */
+    private fun gate(
+        profile: HealthProfile,
+        goal: GoalProfile = goalProfile(),
+        preferences: UserPreferences = coached,
+    ): OnboardingCompletionResult = OnboardingGate.evaluateCompletion(goal, profile, preferences)
+
+    /** Validates [plan] for [profile] against [targets], with onboarding complete. */
+    private fun validateMeal(plan: GeneratedMealPlan, profile: GoalProfile = goalProfile()) =
+        GenerationValidator.validateMealPlan(plan, profile, targets, gate(HealthProfile(onboardingComplete = true), goal = profile))
 
     private val cleanGate = gate(HealthProfile(onboardingComplete = true))
 
@@ -150,7 +164,7 @@ class GenerationValidatorTest {
     fun `the name fallback catches an exercise whose exclusion has no structured form`() {
         // An exclusion expressed only as plain-language movement names (the
         // pre-tag form): tags cannot match it, so the name fallback decides.
-        val nameOnlyGate = OnboardingGateResult(
+        val nameOnlyHealth = OnboardingGateResult(
             redFlagsPresent = emptyList(),
             planGenerationBlocked = false,
             canGeneratePlans = true,
@@ -168,6 +182,12 @@ class GenerationValidatorTest {
                 intensityMayOnlyScaleDown = false,
                 promptConstraints = emptyList(),
             ),
+        )
+        val nameOnlyGate = OnboardingCompletionResult(
+            healthGate = nameOnlyHealth,
+            dietScreenComplete = true,
+            coachConfigured = true,
+            canGeneratePlans = true,
         )
         val plan = workoutPlan(listOf(exercise("Overhead Press", exerciseId = "ex-overhead-press")))
         val result = invalid(GenerationValidator.validateWorkout(plan, nameOnlyGate))
@@ -219,7 +239,58 @@ class GenerationValidatorTest {
         )
     }
 
+    @Test
+    fun `unfinished onboarding refuses both kinds of plan, after any red flag`() {
+        val health = HealthProfile(onboardingComplete = true)
+        val unfinished = listOf(
+            gate(health, preferences = UserPreferences.defaults()),
+            gate(health, goal = goalProfile().copy(dietScreenCompleted = false)),
+            gate(HealthProfile()),
+        )
+        val workout = workoutPlan(listOf(exercise("Barbell Row", exerciseId = "ex-barbell-row")))
+        val meals = mealPlanOf(
+            GeneratedMealItem("Rice Bowl", ingredients = listOf("rice", "black beans"), caloriesKcal = 2000),
+        )
+        for (onboarding in unfinished) {
+            for (result in listOf(
+                GenerationValidator.validateWorkout(workout, onboarding),
+                GenerationValidator.validateMealPlan(meals, goalProfile(), targets, onboarding),
+            )) {
+                val refused = result as GenerationValidationResult.Refused
+                assertTrue(refused.reason.contains("onboarding is not complete"), refused.reason)
+            }
+        }
+        // A red flag is refused as such, even with setup unfinished.
+        val pending = HealthProfile(
+            hasDiagnosedHeartCondition = true, clearanceState = ClearanceState.REQUIRED, onboardingComplete = true,
+        )
+        val redFlag = GenerationValidator.validateMealPlan(
+            meals, goalProfile(), targets, gate(pending, preferences = UserPreferences.defaults()),
+        ) as GenerationValidationResult.Refused
+        assertEquals(listOf("Diagnosed heart condition"), redFlag.redFlagsPresent)
+        assertTrue(redFlag.reason.contains("medical clearance"), redFlag.reason)
+    }
+
     // -- Meal plans -----------------------------------------------------------
+
+    @Test
+    fun `negated dietary patterns are not enforced`() {
+        val chicken = mealPlanOf(
+            GeneratedMealItem("Grilled Chicken Salad", ingredients = listOf("chicken breast", "lettuce"), caloriesKcal = 2000),
+        )
+        for (pattern in listOf("non-vegetarian", "Non vegetarian", "not vegan", "semi-vegetarian", "nonvegetarian")) {
+            val result = validateMeal(chicken, goalProfile(dietaryPattern = pattern))
+            assertTrue(result is GenerationValidationResult.Valid, "'$pattern' was $result")
+        }
+        // Affirmed names still apply, including next to a negated one.
+        assertTrue(validateMeal(chicken, goalProfile(dietaryPattern = "Lacto-ovo vegetarian")) is GenerationValidationResult.Invalid)
+        val cheese = mealPlanOf(
+            GeneratedMealItem("Cheese Omelette", ingredients = listOf("egg", "cheese"), caloriesKcal = 2000),
+        )
+        // Vegetarian, not vegan: dairy and egg are fine, meat is not.
+        assertTrue(validateMeal(cheese, goalProfile(dietaryPattern = "vegetarian but not vegan")) is GenerationValidationResult.Valid)
+        assertTrue(validateMeal(chicken, goalProfile(dietaryPattern = "vegetarian but not vegan")) is GenerationValidationResult.Invalid)
+    }
 
     @Test
     fun `a clean generated meal plan passes`() {
@@ -235,7 +306,7 @@ class GenerationValidatorTest {
                 caloriesKcal = 800,
             ),
         )
-        val result = GenerationValidator.validateMealPlan(plan, goalProfile(), targets)
+        val result = validateMeal(plan, goalProfile())
         assertTrue(result is GenerationValidationResult.Valid, "was $result")
         assertTrue((result as GenerationValidationResult.Valid).warnings.isEmpty())
     }
@@ -254,7 +325,7 @@ class GenerationValidatorTest {
             declaredCaloriesKcal = 2000,
         )
         val profile = goalProfile(allergies = listOf("peanuts", "Egg"))
-        val result = invalid(GenerationValidator.validateMealPlan(plan, profile, targets))
+        val result = invalid(validateMeal(plan, profile))
         assertEquals(2, result.violations.size)
         assertTrue(result.violations.all { it.rule == ValidationRule.ALLERGEN_PRESENT })
         assertTrue(result.violations.any { it.subject == "Peanut Noodles" })
@@ -270,9 +341,7 @@ class GenerationValidatorTest {
             ),
             declaredCaloriesKcal = 2000,
         )
-        val result = GenerationValidator.validateMealPlan(
-            plan, goalProfile(allergies = listOf("egg")), targets,
-        )
+        val result = validateMeal(plan, goalProfile(allergies = listOf("egg")))
         assertTrue(result is GenerationValidationResult.Valid, "was $result")
     }
 
@@ -286,7 +355,7 @@ class GenerationValidatorTest {
             declaredCaloriesKcal = 2000,
         )
         val profile = goalProfile(dietaryPattern = "vegetarian")
-        val result = invalid(GenerationValidator.validateMealPlan(plan, profile, targets))
+        val result = invalid(validateMeal(plan, profile))
         val violation = result.violations.single()
         assertEquals(ValidationRule.DIETARY_PATTERN_VIOLATION, violation.rule)
         assertTrue(violation.reason.contains("vegetarian"), violation.reason)
@@ -302,7 +371,7 @@ class GenerationValidatorTest {
             declaredCaloriesKcal = 2000,
         )
         val profile = goalProfile(dislikes = listOf("cilantro"))
-        val result = GenerationValidator.validateMealPlan(plan, profile, targets)
+        val result = validateMeal(plan, profile)
         assertTrue(result is GenerationValidationResult.Valid, "was $result")
         val warnings = (result as GenerationValidationResult.Valid).warnings
         assertEquals(1, warnings.size)
@@ -314,9 +383,7 @@ class GenerationValidatorTest {
         val plan = mealPlanOf(
             GeneratedMealItem("Garden Salad", ingredients = null, caloriesKcal = 2000),
         )
-        val result = GenerationValidator.validateMealPlan(
-            plan, goalProfile(allergies = listOf("peanut")), targets,
-        )
+        val result = validateMeal(plan, goalProfile(allergies = listOf("peanut")))
         assertTrue(result is GenerationValidationResult.Valid, "was $result")
         val warnings = (result as GenerationValidationResult.Valid).warnings
         assertEquals(1, warnings.size)
@@ -329,7 +396,7 @@ class GenerationValidatorTest {
             GeneratedMealItem("Light Soup", ingredients = listOf("vegetable broth", "carrots")),
             declaredCaloriesKcal = 1200,
         )
-        val result = invalid(GenerationValidator.validateMealPlan(offTarget, goalProfile(), targets))
+        val result = invalid(validateMeal(offTarget, goalProfile()))
         val violation = result.violations.single()
         assertEquals(ValidationRule.CALORIES_OUT_OF_RANGE, violation.rule)
         assertTrue(violation.reason.contains("2000 kcal"), violation.reason)
@@ -338,7 +405,7 @@ class GenerationValidatorTest {
             GeneratedMealItem("Light Soup", ingredients = listOf("vegetable broth", "carrots")),
             declaredCaloriesKcal = 1800, // exactly −10% of the 2000 kcal target
         )
-        val edgeResult = GenerationValidator.validateMealPlan(atBandEdge, goalProfile(), targets)
+        val edgeResult = validateMeal(atBandEdge, goalProfile())
         assertTrue(edgeResult is GenerationValidationResult.Valid, "was $edgeResult")
     }
 
@@ -350,7 +417,7 @@ class GenerationValidatorTest {
             GeneratedMealItem("Dessert", ingredients = listOf("flour", "sugar", "butter"), caloriesKcal = 1500),
             declaredCaloriesKcal = 2000,
         )
-        val result = invalid(GenerationValidator.validateMealPlan(inconsistent, goalProfile(), targets))
+        val result = invalid(validateMeal(inconsistent, goalProfile()))
         val rules = result.violations.map { it.rule }.toSet()
         assertEquals(setOf(ValidationRule.CALORIE_TOTAL_MISMATCH, ValidationRule.CALORIES_OUT_OF_RANGE), rules)
         assertTrue(result.violations.first { it.rule == ValidationRule.CALORIES_OUT_OF_RANGE }.reason.contains("3500 kcal"))
@@ -360,7 +427,7 @@ class GenerationValidatorTest {
             GeneratedMealItem("Pasta Bake", ingredients = listOf("pasta", "tomato", "cheese"), caloriesKcal = 1990),
             declaredCaloriesKcal = 2000,
         )
-        assertTrue(GenerationValidator.validateMealPlan(rounded, goalProfile(), targets) is GenerationValidationResult.Valid)
+        assertTrue(validateMeal(rounded, goalProfile()) is GenerationValidationResult.Valid)
     }
 
     @Test
@@ -372,7 +439,7 @@ class GenerationValidatorTest {
             GeneratedMealItem("Side Salad", ingredients = listOf("lettuce", "cucumber")),
             declaredCaloriesKcal = 2000,
         )
-        val result = invalid(GenerationValidator.validateMealPlan(partial, goalProfile(), targets))
+        val result = invalid(validateMeal(partial, goalProfile()))
         assertEquals(
             setOf(ValidationRule.CALORIE_TOTAL_MISMATCH, ValidationRule.CALORIES_OUT_OF_RANGE),
             result.violations.map { it.rule }.toSet(),
@@ -386,7 +453,7 @@ class GenerationValidatorTest {
         )
         assertEquals(
             listOf(ValidationRule.CALORIES_OUT_OF_RANGE),
-            invalid(GenerationValidator.validateMealPlan(undeclared, goalProfile(), targets)).violations.map { it.rule },
+            invalid(validateMeal(undeclared, goalProfile())).violations.map { it.rule },
         )
 
         // A stated subtotal that fits under the declared total still lets it stand in.
@@ -395,7 +462,7 @@ class GenerationValidatorTest {
             GeneratedMealItem("Side Salad", ingredients = listOf("lettuce", "cucumber")),
             declaredCaloriesKcal = 2000,
         )
-        assertTrue(GenerationValidator.validateMealPlan(consistent, goalProfile(), targets) is GenerationValidationResult.Valid)
+        assertTrue(validateMeal(consistent, goalProfile()) is GenerationValidationResult.Valid)
     }
 
     @Test
@@ -406,7 +473,7 @@ class GenerationValidatorTest {
             GeneratedMealItem("Calorie Credit", ingredients = listOf("water"), caloriesKcal = -1500),
             declaredCaloriesKcal = 2000,
         )
-        val violations = invalid(GenerationValidator.validateMealPlan(offset, goalProfile(), targets)).violations
+        val violations = invalid(validateMeal(offset, goalProfile())).violations
         assertEquals("Calorie Credit", violations.single { it.rule == ValidationRule.NEGATIVE_CALORIES }.subject)
         // The real food is still judged: 3500 kcal is over the band.
         assertTrue(violations.any { it.rule == ValidationRule.CALORIES_OUT_OF_RANGE && it.reason.contains("3500 kcal") })
@@ -417,7 +484,7 @@ class GenerationValidatorTest {
         )
         assertEquals(
             ValidationRule.NEGATIVE_CALORIES,
-            invalid(GenerationValidator.validateMealPlan(negativeDay, goalProfile(), targets)).violations.single().rule,
+            invalid(validateMeal(negativeDay, goalProfile())).violations.single().rule,
         )
     }
 
@@ -442,9 +509,7 @@ class GenerationValidatorTest {
             ),
             declaredCaloriesKcal = 2000,
         )
-        val result = GenerationValidator.validateMealPlan(
-            plan, goalProfile(allergies = listOf("peanut")), targets,
-        )
+        val result = validateMeal(plan, goalProfile(allergies = listOf("peanut")))
         val note = GenerationValidator.regenerationNote(result)
         assertTrue(note.contains("Peanut Noodles"), note)
         assertTrue(note.contains("peanut"), note)
