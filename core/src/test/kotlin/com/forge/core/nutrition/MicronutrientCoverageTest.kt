@@ -121,6 +121,37 @@ class MicronutrientCoverageTest {
     }
 
     @Test
+    fun `entries of unknown size that don't report the nutrient leave it UNKNOWN`() {
+        // 100 kcal reporting 1 µg vitamin D, plus lunch and dinner with neither
+        // calories nor vitamin D. Judged on the known calories alone this is
+        // 100% coverage and LOW, but most of the day may be unmeasured.
+        val unmeasured = NutrientValues(proteinGrams = 40.0)
+        val day = listOf(
+            entry("breakfast", nutrients = NutrientValues(caloriesKcal = 100.0, vitaminDMicrograms = 1.0)),
+            entry("lunch", nutrients = unmeasured),
+            entry("dinner", nutrients = unmeasured),
+        )
+        val vitD = coverageOf(day, Micronutrient.VITAMIN_D)
+        assertEquals(1.0, vitD.intake!!, 1e-9) // the known intake is still reported
+        assertEquals(2, vitD.entriesOfUnknownSize)
+        assertEquals(MicroStatus.UNKNOWN, vitD.status)
+
+        // Three such days are not a persistent gap: none of them was covered.
+        val report = MicronutrientCoverage.gapReport(listOf(day, day, day))
+            .first { it.nutrient == Micronutrient.VITAMIN_D }
+        assertEquals(0, report.daysCovered)
+        assertFalse(report.isPersistentGap)
+
+        // An entry of unknown size that does report the nutrient is measured.
+        val reported = coverageOf(
+            listOf(day.first(), entry("lunch", nutrients = NutrientValues(vitaminDMicrograms = 1.0))),
+            Micronutrient.VITAMIN_D,
+        )
+        assertEquals(0, reported.entriesOfUnknownSize)
+        assertEquals(MicroStatus.LOW, reported.status)
+    }
+
+    @Test
     fun `persistent gap requires a majority of covered days low`() {
         // Four fully-covered days. Vitamin D is 3 µg (20%) every day -> LOW x4 -> gap.
         // Magnesium is 100 mg (LOW) on two days and 500 mg (OK) on two -> 2/4 is
