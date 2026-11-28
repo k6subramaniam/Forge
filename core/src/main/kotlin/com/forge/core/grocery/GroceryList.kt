@@ -87,7 +87,22 @@ data class GroceryItem(
     val checked: Boolean = false,
 ) {
     val suggestedPurchaseGrams: Double
-        get() = maxOf(50.0, ceil(totalGrams / 50.0) * 50.0)
+        get() = maxOf(
+            PURCHASE_STEP_GRAMS,
+            ceil((totalGrams - SCALING_NOISE_GRAMS) / PURCHASE_STEP_GRAMS) * PURCHASE_STEP_GRAMS,
+        )
+
+    private companion object {
+        const val PURCHASE_STEP_GRAMS = 50.0
+
+        /**
+         * Serving scaling is floating-point arithmetic: 750 g for 5 servings
+         * scaled to 11 is 1650.0000000000002 g, which would otherwise round up
+         * a whole step to 1700 g. A millionth of a gram is far above that
+         * noise and far below any quantity a recipe states.
+         */
+        const val SCALING_NOISE_GRAMS = 1e-6
+    }
 }
 
 /**

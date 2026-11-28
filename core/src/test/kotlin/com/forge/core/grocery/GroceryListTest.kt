@@ -156,6 +156,17 @@ class GroceryListTest {
         assertEquals(50.0, GroceryItem("Salt", 10.0, GroceryAisle.PANTRY, emptyList()).suggestedPurchaseGrams, 0.001)
         assertEquals(500.0, GroceryItem("Flour", 470.0, GroceryAisle.PANTRY, emptyList()).suggestedPurchaseGrams, 0.001)
         assertEquals(500.0, GroceryItem("Flour", 500.0, GroceryAisle.PANTRY, emptyList()).suggestedPurchaseGrams, 0.001)
+        assertEquals(550.0, GroceryItem("Flour", 500.001, GroceryAisle.PANTRY, emptyList()).suggestedPurchaseGrams, 0.001)
+    }
+
+    @Test
+    fun `scaling noise doesn't add a purchase step`() {
+        // 750 g for 5 servings, scaled to 11: 1650.0000000000002 g in doubles.
+        val item = GroceryListBuilder.build(
+            listOf(recipe("Oats", base = 5, target = 11, ingredients = arrayOf(ing("Oats", 750.0, GroceryAisle.PANTRY)))),
+        ).items.single()
+        assertTrue(item.totalGrams > 1650.0, "expected the double-arithmetic overshoot, got ${item.totalGrams}")
+        assertEquals(1650.0, item.suggestedPurchaseGrams, 0.0)
     }
 
     @Test
