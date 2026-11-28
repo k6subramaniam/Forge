@@ -2,9 +2,11 @@ package com.forge.core.sync
 
 import com.forge.core.data.ExerciseLibrary
 import com.forge.core.model.Exercise
+import com.forge.core.model.GoalProfile
 import com.forge.core.model.HealthProfile
 import com.forge.core.model.Routine
 import com.forge.core.model.RoutineExercise
+import com.forge.core.model.UserPreferences
 import com.forge.core.onboarding.FunctionalConstraints
 import com.forge.core.onboarding.OnboardingGate
 import com.forge.core.training.CompletedSession
@@ -20,9 +22,11 @@ import java.time.ZoneId
  * scheduled day (progression, ghost targets, substitutions and drops) and
  * [HistoryReadModels.prBoard] for PRs.
  *
- * Safety stays on the phone (blueprint 3.0). The onboarding gate decides
- * whether anything may be planned. When it may not, the watch gets a reason
- * and nothing to run. Limitations are applied here, before anything leaves
+ * Safety stays on the phone (blueprint 3.0). The full onboarding gate
+ * ([OnboardingGate.evaluateCompletion]: health screen, diet screen and coach
+ * setup) decides whether anything may be planned. When it may not, the watch
+ * gets a reason and nothing to run; a red flag awaiting clearance is reported
+ * ahead of any unfinished step. Limitations are applied here, before anything leaves
  * the phone: scheduled exercises are substituted or dropped, and the
  * freeform menu lists only exercises the limitations allow. The watch never
  * sees the health profile and can't skip a limitation.
@@ -43,13 +47,21 @@ object WatchPlanner {
         today: LocalDate,
         routineFor: (LocalDate) -> Routine?,
         history: List<CompletedSession>,
+        goalProfile: GoalProfile?,
         healthProfile: HealthProfile?,
+        preferences: UserPreferences,
         zone: ZoneId,
         generatedAt: Instant,
         library: List<Exercise> = ExerciseLibrary.all,
     ): WatchPlans {
-        val gate = healthProfile?.takeIf { it.onboardingComplete }?.let(OnboardingGate::evaluate)
-        if (gate == null || !gate.canGeneratePlans) {
+        val health = healthProfile?.takeIf { it.onboardingComplete }
+        val completion = if (goalProfile != null && health != null) {
+            OnboardingGate.evaluateCompletion(goalProfile, health, preferences)
+        } else {
+            null
+        }
+        if (completion == null || !completion.canGeneratePlans) {
+            val awaitingClearance = health?.let { OnboardingGate.evaluate(it).planGenerationBlocked } == true
             return WatchPlans(
                 generatedAt = generatedAt,
                 firstDay = today,
@@ -57,10 +69,10 @@ object WatchPlanner {
                 days = emptyList(),
                 menu = emptyList(),
                 existingPrs = emptyList(),
-                blockedReason = if (gate == null) ONBOARDING_UNFINISHED else CLEARANCE_PENDING,
+                blockedReason = if (awaitingClearance) CLEARANCE_PENDING else ONBOARDING_UNFINISHED,
             )
         }
-        val constraints = gate.constraints
+        val constraints = completion.healthGate.constraints
 
         val days = (0 until DAYS).mapNotNull { offset ->
             val date = today.plusDays(offset.toLong())
