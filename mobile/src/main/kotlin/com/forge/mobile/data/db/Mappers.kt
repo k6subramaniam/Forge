@@ -20,6 +20,13 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import com.forge.core.training.WeightUnit
+import com.forge.core.model.UserPreferences
+import com.forge.core.model.CoachTone
+import com.forge.core.model.CoachProfile
+import com.forge.core.model.CloudProvider
+import com.forge.core.model.AiSettings
+import com.forge.core.model.AiMode
 
 // Two-way mapping between :core models and storage records. Instants are
 // stored at millisecond precision; anything finer is truncated on write.
@@ -95,6 +102,8 @@ fun GoalProfile.toEntity() = GoalProfileEntity(
     dietaryPattern = dietaryPattern,
     dislikesJson = dislikes.toJsonArray(),
     allergiesJson = allergies.toJsonArray(),
+    likedCuisinesJson = likedCuisines.toJsonArray(),
+    dietScreenCompleted = dietScreenCompleted,
 )
 
 fun GoalProfileEntity.toModel() = GoalProfile(
@@ -114,6 +123,29 @@ fun GoalProfileEntity.toModel() = GoalProfile(
     dietaryPattern = dietaryPattern,
     dislikes = dislikesJson.toStringList(),
     allergies = allergiesJson.toStringList(),
+    likedCuisines = likedCuisinesJson.toStringList(),
+    dietScreenCompleted = dietScreenCompleted,
+)
+
+fun UserPreferences.toEntity() = UserPreferencesEntity(
+    weightUnit = weightUnit.name,
+    coachName = coach?.name,
+    coachTone = coach?.tone?.name,
+    aiMode = aiSettings.mode.name,
+    cloudProvider = aiSettings.cloudProvider?.name,
+    cloudApiKeyConfigured = aiSettings.cloudApiKeyConfigured,
+)
+
+fun UserPreferencesEntity.toModel() = UserPreferences(
+    weightUnit = WeightUnit.valueOf(weightUnit),
+    coach = coachName?.takeIf { it.isNotBlank() }?.let { name ->
+        CoachProfile(name, coachTone?.let(CoachTone::valueOf) ?: CoachTone.SUPPORTIVE)
+    },
+    aiSettings = AiSettings(
+        mode = AiMode.valueOf(aiMode),
+        cloudProvider = cloudProvider?.let(CloudProvider::valueOf),
+        cloudApiKeyConfigured = cloudApiKeyConfigured,
+    ),
 )
 
 fun WeighIn.toEntity() = WeighInEntity(epochDay = date.toEpochDay(), weightKg = weightKg)

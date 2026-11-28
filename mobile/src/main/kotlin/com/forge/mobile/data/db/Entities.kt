@@ -1,6 +1,7 @@
 package com.forge.mobile.data.db
 
 import androidx.room.Embedded
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -83,6 +84,33 @@ data class GoalProfileEntity(
     val dislikesJson: String,
     /** JSON array of strings. */
     val allergiesJson: String,
+    /** JSON array of strings. Added in version 2. */
+    @ColumnInfo(defaultValue = "[]")
+    val likedCuisinesJson: String,
+    /** Added in version 2. */
+    @ColumnInfo(defaultValue = "0")
+    val dietScreenCompleted: Boolean,
+) {
+    companion object {
+        const val SINGLETON_ID = 0
+    }
+}
+
+/**
+ * The user's app preferences (units, coach, AI mode): one row. Added in
+ * version 2. No secrets: a cloud API key lives in Keystore-backed storage,
+ * and only whether one is configured is recorded here.
+ */
+@Entity(tableName = "user_preferences")
+data class UserPreferencesEntity(
+    @PrimaryKey val id: Int = SINGLETON_ID,
+    val weightUnit: String,
+    /** Null until a coach is named. */
+    val coachName: String?,
+    val coachTone: String?,
+    val aiMode: String,
+    val cloudProvider: String?,
+    val cloudApiKeyConfigured: Boolean,
 ) {
     companion object {
         const val SINGLETON_ID = 0

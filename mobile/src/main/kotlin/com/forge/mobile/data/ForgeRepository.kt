@@ -7,6 +7,7 @@ import com.forge.core.data.SampleData
 import com.forge.core.model.GoalProfile
 import com.forge.core.model.HealthProfile
 import com.forge.core.model.Routine
+import com.forge.core.model.UserPreferences
 import com.forge.core.model.SetEntry
 import com.forge.core.model.WorkoutSession
 import com.forge.core.nutrition.WeighIn
@@ -63,14 +64,27 @@ class ForgeRepository(
 
     suspend fun healthProfile(): HealthProfile? = healthProfileStore.read()
 
+    /** Units, coach and AI mode from onboarding; the defaults until onboarding saves them. */
+    suspend fun userPreferences(): UserPreferences =
+        database.userPreferencesDao().get()?.toModel() ?: UserPreferences.defaults()
+
     /**
-     * Saves both onboarding profiles. The goal profile is written first, so the
-     * onboarding-complete flag (carried by the health profile) never lands
-     * without its goal.
+     * Saves onboarding: goal profile, preferences, health profile. The health
+     * profile is written last, so the onboarding-complete flag it carries
+     * never lands without the rest.
      */
-    suspend fun saveOnboarding(goal: GoalProfile, health: HealthProfile) {
+    suspend fun saveOnboarding(
+        goal: GoalProfile,
+        health: HealthProfile,
+        preferences: UserPreferences = UserPreferences.defaults(),
+    ) {
         database.goalProfileDao().upsert(goal.toEntity())
+        database.userPreferencesDao().upsert(preferences.toEntity())
         healthProfileStore.write(health)
+    }
+
+    suspend fun updateUserPreferences(preferences: UserPreferences) {
+        database.userPreferencesDao().upsert(preferences.toEntity())
     }
 
     suspend fun updateHealthProfile(health: HealthProfile) {
@@ -101,15 +115,18 @@ class ForgeRepository(
             .map { CompletedSession(it.session, it.sets) }
 
     /**
-     * The week of plans the watch runs, built from the stored history and
-     * health profile ([WatchPlanner]). Home shows the same plan for today.
+     * The week of plans the watch runs, built from the stored history and the
+     * onboarding answers: goal, health screen and preferences ([WatchPlanner]
+     * applies the full onboarding gate). Home shows the same plan for today.
      */
     suspend fun plans(today: LocalDate, zone: ZoneId, now: Instant): WatchPlans =
         WatchPlanner.plan(
             today = today,
             routineFor = ::routineFor,
             history = completedSessions(),
+            goalProfile = goalProfile(),
             healthProfile = healthProfile(),
+            preferences = userPreferences(),
             zone = zone,
             generatedAt = now,
         )

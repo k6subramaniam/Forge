@@ -54,6 +54,15 @@ interface GoalProfileDao {
 }
 
 @Dao
+interface UserPreferencesDao {
+    @Upsert
+    suspend fun upsert(preferences: UserPreferencesEntity)
+
+    @Query("SELECT * FROM user_preferences WHERE id = ${UserPreferencesEntity.SINGLETON_ID}")
+    suspend fun get(): UserPreferencesEntity?
+}
+
+@Dao
 interface WeighInDao {
     @Upsert
     suspend fun upsert(weighIn: WeighInEntity)
