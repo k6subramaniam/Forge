@@ -273,16 +273,34 @@ class ForgeRepositoryTest {
         assertTrue(plans.menu.isEmpty())
     }
 
+    private val plannedGoal = GoalProfile(
+        goal = GoalType.RECOMP, ageYears = 38, sex = Sex.MALE, heightCm = 178.0, weightKg = 84.5,
+        trainingDaysPerWeek = 3, experienceLevel = ExperienceLevel.INTERMEDIATE,
+        equipmentAccess = EquipmentAccess.FULL_GYM, activityLevel = ActivityLevel.MODERATE,
+        dietScreenCompleted = true,
+    )
+
+    @Test
+    fun `the watch gets nothing to run until coach setup is done, even after the health screen`() = runTest {
+        val repository = openRepository()
+        // What an install from before coach setup existed has stored.
+        repository.saveOnboarding(plannedGoal, HealthProfile(onboardingComplete = true))
+        val monday = LocalDate.of(2026, 11, 16)
+        val blocked = repository.plans(monday, java.time.ZoneOffset.UTC, t0)
+        assertEquals(WatchPlanner.ONBOARDING_UNFINISHED, blocked.blockedReason)
+        assertTrue(blocked.menu.isEmpty())
+
+        repository.updateUserPreferences(UserPreferences(coach = CoachProfile("Nova")))
+        assertNull(repository.plans(monday, java.time.ZoneOffset.UTC, t0).blockedReason)
+    }
+
     @Test
     fun `plans for the watch are built from stored history and the health profile`() = runTest {
         val repository = openRepository()
         repository.saveOnboarding(
-            GoalProfile(
-                goal = GoalType.RECOMP, ageYears = 38, sex = Sex.MALE, heightCm = 178.0, weightKg = 84.5,
-                trainingDaysPerWeek = 3, experienceLevel = ExperienceLevel.INTERMEDIATE,
-                equipmentAccess = EquipmentAccess.FULL_GYM, activityLevel = ActivityLevel.MODERATE,
-            ),
+            plannedGoal,
             HealthProfile(jointLimitations = setOf(JointArea.SHOULDER), onboardingComplete = true),
+            UserPreferences(coach = CoachProfile("Atlas")),
         )
         repository.addSession(session("s1", t0), listOf(set("a", "s1", 1, t0, weight = 70.0)))
         // An unfinished session isn't history.

@@ -62,6 +62,17 @@ import kotlinx.coroutines.launch
  */
 private enum class OnboardingStep { GOAL, BODY, HEALTH, DIET, COACH, CLEARANCE }
 
+/**
+ * Stored answers that pass the health gate but miss a later onboarding step,
+ * as on an install from before the diet screen or coach setup existed. The
+ * flow resumes at the first missing step and keeps everything already answered.
+ */
+data class OnboardingResume(
+    val goal: GoalProfile,
+    val health: HealthProfile,
+    val preferences: UserPreferences,
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingScreen(
@@ -72,9 +83,18 @@ fun OnboardingScreen(
      * clearance: the flow resumes on the clearance screen instead of step 1.
      */
     pendingClearance: OnboardingGateResult? = null,
+    /** Set when a launch finds a passed health screen with a later step missing. */
+    resume: OnboardingResume? = null,
 ) {
     var step by remember {
-        mutableStateOf(if (pendingClearance != null) OnboardingStep.CLEARANCE else OnboardingStep.GOAL)
+        mutableStateOf(
+            when {
+                pendingClearance != null -> OnboardingStep.CLEARANCE
+                resume == null -> OnboardingStep.GOAL
+                !resume.goal.dietScreenCompleted -> OnboardingStep.DIET
+                else -> OnboardingStep.COACH
+            },
+        )
     }
 
     // Step 1 — goal
@@ -102,15 +122,15 @@ fun OnboardingScreen(
     var injuriesText by remember { mutableStateOf("") }
     var freeTextLimitations by remember { mutableStateOf("") }
 
-    // Step 4 — diet screen
-    var dietaryPatternText by remember { mutableStateOf("") }
-    var allergiesText by remember { mutableStateOf("") }
-    var dislikesText by remember { mutableStateOf("") }
-    var cuisinesText by remember { mutableStateOf("") }
+    // Step 4 — diet screen (a resumed flow starts from what was stored)
+    var dietaryPatternText by remember { mutableStateOf(resume?.goal?.dietaryPattern.orEmpty()) }
+    var allergiesText by remember { mutableStateOf(resume?.goal?.allergies.orEmpty().joinToString(", ")) }
+    var dislikesText by remember { mutableStateOf(resume?.goal?.dislikes.orEmpty().joinToString(", ")) }
+    var cuisinesText by remember { mutableStateOf(resume?.goal?.likedCuisines.orEmpty().joinToString(", ")) }
 
     // Step 5 — coach setup (blueprint 3.0 step 6)
-    var coachNameText by remember { mutableStateOf("") }
-    var coachTone by remember { mutableStateOf(CoachTone.SUPPORTIVE) }
+    var coachNameText by remember { mutableStateOf(resume?.preferences?.coach?.name.orEmpty()) }
+    var coachTone by remember { mutableStateOf(resume?.preferences?.coach?.tone ?: CoachTone.SUPPORTIVE) }
 
     var gateResult by remember { mutableStateOf(pendingClearance) }
     // True while a save is in flight, so a double tap can't write twice.
@@ -158,7 +178,37 @@ fun OnboardingScreen(
         onboardingComplete = true,
     )
 
+    /**
+     * Finishes a resumed flow: only the missing steps were shown, so the stored
+     * health screen, goal and settings are kept, and the gate already passed
+     * the health screen. A completed diet screen is kept as stored.
+     */
+    fun finishResumed(stored: OnboardingResume) {
+        val goalProfile = if (stored.goal.dietScreenCompleted) {
+            stored.goal
+        } else {
+            stored.goal.copy(
+                dietaryPattern = dietaryPatternText.trim().ifBlank { null },
+                dislikes = splitList(dislikesText),
+                allergies = splitList(allergiesText),
+                likedCuisines = splitList(cuisinesText),
+                dietScreenCompleted = true,
+            )
+        }
+        val preferences = stored.preferences.copy(coach = CoachProfile(name = coachNameText.trim(), tone = coachTone))
+        saving = true
+        scope.launch {
+            try {
+                repository.saveOnboarding(goalProfile, stored.health, preferences)
+            } finally {
+                saving = false
+            }
+            onFinished()
+        }
+    }
+
     fun finishOnboarding() {
+        if (resume != null) return finishResumed(resume)
         val redFlag = heartCondition || chestPain || doctorAdvisedAgainst
         val health = buildHealthProfile(
             if (redFlag) ClearanceState.REQUIRED else ClearanceState.NOT_REQUIRED,
@@ -213,6 +263,13 @@ fun OnboardingScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Spacer(Modifier.height(4.dp))
+            if (resume != null) {
+                Text(
+                    "Setup has a new step since you finished it. Your earlier answers are kept.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             when (step) {
                 OnboardingStep.GOAL -> {
                     SectionTitle("Your goal")

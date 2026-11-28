@@ -1,12 +1,20 @@
 package com.forge.core.sync
 
 import com.forge.core.data.ExerciseLibrary
+import com.forge.core.model.ActivityLevel
 import com.forge.core.model.ClearanceState
+import com.forge.core.model.CoachProfile
+import com.forge.core.model.EquipmentAccess
+import com.forge.core.model.ExperienceLevel
+import com.forge.core.model.GoalProfile
+import com.forge.core.model.GoalType
 import com.forge.core.model.HealthProfile
 import com.forge.core.model.JointArea
 import com.forge.core.model.Routine
 import com.forge.core.model.RoutineExercise
 import com.forge.core.model.SetEntry
+import com.forge.core.model.Sex
+import com.forge.core.model.UserPreferences
 import com.forge.core.model.WorkoutSession
 import com.forge.core.onboarding.OnboardingGate
 import com.forge.core.training.CompletedSession
@@ -27,6 +35,13 @@ class WatchPlannerTest {
     private val monday: LocalDate = LocalDate.of(2026, 11, 16)
     private val now: Instant = Instant.parse("2026-11-16T06:00:00Z")
     private val ready = HealthProfile(onboardingComplete = true)
+    private val goal = GoalProfile(
+        goal = GoalType.BUILD_MUSCLE, ageYears = 35, sex = Sex.MALE, heightCm = 180.0, weightKg = 80.0,
+        trainingDaysPerWeek = 3, experienceLevel = ExperienceLevel.INTERMEDIATE,
+        equipmentAccess = EquipmentAccess.FULL_GYM, activityLevel = ActivityLevel.MODERATE,
+        dietScreenCompleted = true,
+    )
+    private val coached = UserPreferences(coach = CoachProfile("Atlas"))
 
     private val push = Routine(
         id = "routine-push",
@@ -51,8 +66,42 @@ class WatchPlannerTest {
         CompletedSession(session, sets)
     }
 
-    private fun plan(profile: HealthProfile?, history: List<CompletedSession> = listOf(lastWeek)) =
-        WatchPlanner.plan(monday, ::schedule, history, profile, zone, now)
+    private fun plan(
+        profile: HealthProfile?,
+        history: List<CompletedSession> = listOf(lastWeek),
+        goalProfile: GoalProfile? = goal,
+        preferences: UserPreferences = coached,
+    ) = WatchPlanner.plan(
+        today = monday,
+        routineFor = ::schedule,
+        history = history,
+        goalProfile = goalProfile,
+        healthProfile = profile,
+        preferences = preferences,
+        zone = zone,
+        generatedAt = now,
+    )
+
+    @Test
+    fun `a finished health screen alone plans nothing until diet and coach setup are done`() {
+        // An install upgraded from before coach setup existed: no coach yet.
+        for (incomplete in listOf(
+            plan(ready, preferences = UserPreferences.defaults()),
+            plan(ready, goalProfile = goal.copy(dietScreenCompleted = false)),
+            plan(ready, goalProfile = null),
+        )) {
+            assertEquals(WatchPlanner.ONBOARDING_UNFINISHED, incomplete.blockedReason)
+            assertTrue(incomplete.days.isEmpty() && incomplete.menu.isEmpty() && incomplete.existingPrs.isEmpty())
+        }
+        assertNull(plan(ready).blockedReason)
+    }
+
+    @Test
+    fun `a red flag awaiting clearance is reported ahead of unfinished setup`() {
+        val pending = ready.copy(hasExertionalChestPain = true, clearanceState = ClearanceState.REQUIRED)
+        assertEquals(WatchPlanner.CLEARANCE_PENDING, plan(pending, preferences = UserPreferences.defaults()).blockedReason)
+        assertEquals(WatchPlanner.CLEARANCE_PENDING, plan(pending, goalProfile = null).blockedReason)
+    }
 
     @Test
     fun `no profile or unfinished onboarding sends nothing to run`() {

@@ -6,7 +6,7 @@ import com.forge.core.model.CloudQualityFeature
 import com.forge.core.model.CoachProfile
 import com.forge.core.model.CoachTone
 import com.forge.core.onboarding.FunctionalConstraints
-import com.forge.core.onboarding.OnboardingGateResult
+import com.forge.core.onboarding.OnboardingCompletionResult
 import com.forge.core.training.WeightUnit
 
 /**
@@ -36,7 +36,8 @@ data class AssembledCoachPrompt(
 /**
  * The outcome of asking the assembler for a coach request. Exactly one of:
  * a prompt is ready, the profile is red-flag blocked (refusal — no plan
- * content exists), or the feature needs a cloud opt-in the user hasn't made.
+ * content exists), onboarding isn't finished, or the feature needs a cloud
+ * opt-in the user hasn't made.
  */
 sealed interface CoachRequestPlan {
 
@@ -54,6 +55,14 @@ sealed interface CoachRequestPlan {
         val message: String,
         val redFlagsPresent: List<String>,
     ) : CoachRequestPlan
+
+    /**
+     * Onboarding isn't finished: the health screen, the diet screen or coach
+     * setup is still open ([OnboardingCompletionResult.canGeneratePlans] is
+     * false), so no prompt is assembled. [message] points the user back to
+     * setup.
+     */
+    data class SetupIncomplete(val message: String) : CoachRequestPlan
 
     /**
      * The feature requires cloud quality (blueprint 3.8/3.9) but cloud is
@@ -75,8 +84,9 @@ sealed interface CoachRequestPlan {
  * - the coach's own name and tone (the persona is the product, not the user);
  * - the ground rules written below;
  * - [FunctionalConstraints.promptConstraints] **verbatim** — the gate's
- *   functional, non-diagnostic statements, which are the only health-derived
- *   content the blueprint allows across this boundary;
+ *   functional, non-diagnostic statements, written by the gate, which are the
+ *   only health-derived content the blueprint allows across this boundary.
+ *   The user's own free-text health answers are not among them;
  * - a rendered [CoachContext] (derived aggregates only, by construction).
  *
  * The user's name, diagnoses, and raw health records are not parameters of
@@ -91,30 +101,43 @@ object CoachPromptAssembler {
             "diet plans. Once your clearance is recorded in your profile, the coach " +
             "unlocks — and nothing from your health screen is sent anywhere in the meantime."
 
+    /** Shown instead of any coaching while onboarding is unfinished (blueprint 3.0). */
+    const val SETUP_INCOMPLETE_MESSAGE: String =
+        "Finish setting up Forge first: the coach needs your health screen, your diet " +
+            "screen and a coach name before it can brief you or build a plan."
+
     /**
-     * Plan one coach request.
+     * Plan one coach request, from the full onboarding verdict
+     * ([com.forge.core.onboarding.OnboardingGate.evaluateCompletion]), not the
+     * health screen's alone.
      *
      * Decision order is deliberate:
      * 1. **Blocked beats everything.** A red-flag profile gets the refusal,
      *    even for a feature that would also need cloud — safety state first.
-     * 2. **Cloud gating.** A cloud-quality feature without configured cloud
+     * 2. **Onboarding must be complete.** An unfinished health screen, diet
+     *    screen or coach setup gets [CoachRequestPlan.SetupIncomplete].
+     * 3. **Cloud gating.** A cloud-quality feature without configured cloud
      *    surfaces the opt-in state instead of a payload (blueprint 3.8:
      *    features prompt, they never send silently).
-     * 3. Otherwise the prompt is assembled for [AiSettings.effectiveMode].
+     * 4. Otherwise the prompt is assembled for [AiSettings.effectiveMode].
      */
     fun plan(
         coach: CoachProfile,
-        gate: OnboardingGateResult,
+        onboarding: OnboardingCompletionResult,
         context: CoachContext? = null,
         unit: WeightUnit = WeightUnit.LB,
         aiSettings: AiSettings = AiSettings(),
         feature: CloudQualityFeature = CloudQualityFeature.MORNING_BRIEF,
     ): CoachRequestPlan {
+        val gate = onboarding.healthGate
         if (gate.planGenerationBlocked) {
             return CoachRequestPlan.Refused(
                 message = REFUSAL_MESSAGE,
                 redFlagsPresent = gate.redFlagsPresent,
             )
+        }
+        if (!onboarding.canGeneratePlans) {
+            return CoachRequestPlan.SetupIncomplete(SETUP_INCOMPLETE_MESSAGE)
         }
         if (aiSettings.needsCloudPromptFor(feature)) {
             return CoachRequestPlan.NeedsCloudOptIn(
