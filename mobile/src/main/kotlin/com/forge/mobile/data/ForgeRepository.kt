@@ -3,7 +3,6 @@ package com.forge.mobile.data
 import com.forge.core.bodycomp.BiaReading
 import com.forge.core.bodycomp.DexaScan
 import com.forge.core.bodycomp.TapeMeasurement
-import com.forge.core.data.SampleData
 import com.forge.core.model.GoalProfile
 import com.forge.core.model.HealthProfile
 import com.forge.core.model.Routine
@@ -42,7 +41,7 @@ data class SessionHistoryItem(
  * backups (blueprint 3.0/3.6).
  *
  * Reads that the UI shows live are Flows; everything else suspends. Routines
- * and the weekly schedule are still the built-in templates.
+ * and the weekly schedule start empty: no built-in plans ship with Forge.
  *
  * Sessions logged on the watch arrive through [addSession]
  * (com.forge.mobile.sync.SessionIngest). [plans] is what the watch is sent.
@@ -53,8 +52,11 @@ class ForgeRepository(
     private val database: ForgeDatabase,
     private val healthProfileStore: HealthProfileStore,
 ) {
-    val routines: List<Routine> = SampleData.routines
-    val schedule: Map<DayOfWeek, String> = SampleData.schedule
+    // Routines and the schedule start empty and fill with the user's own
+    // data (created in the routine builder, or arriving from the watch) —
+    // never with fabricated plans or history.
+    val routines: List<Routine> = emptyList()
+    val schedule: Map<DayOfWeek, String> = emptyMap()
 
     /** The routine scheduled for [date], per the weekly schedule (blueprint 3.2). */
     fun routineFor(date: LocalDate): Routine? =

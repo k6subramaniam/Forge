@@ -17,8 +17,8 @@ assessment) arriving in their phases behind clear `TODO` markers.
 
 | Module | What it is |
 |---|---|
-| `:core` | Pure Kotlin/JVM, **no Android dependencies** — so all workout/plan logic is unit-testable anywhere. Data models, onboarding gate, plate calculator, 1RM/PR detection, progressive overload, rest-timer state machine, sample data. |
-| `:mobile` | The phone app (`applicationId com.forge.fitness`): Compose Material 3, dark theme with the amber accent (#f2a93b) from the design mockups. Onboarding flow, Today, History, Health Connect writer. |
+| `:core` | Pure Kotlin/JVM, **no Android dependencies** — so all workout/plan logic is unit-testable anywhere. Data models, onboarding gate, plate calculator, 1RM/PR detection, progressive overload, rest-timer state machine, the built-in exercise library. |
+| `:mobile` | The phone app (`applicationId com.forge.fitness`): Compose Material 3, dark theme with the amber accent (#f2a93b) from the UI design visuals. Onboarding flow, Today, History, Health Connect writer. |
 | `:wear` | The watch app (same `applicationId` — required for the Wearable Data Layer to pair the two): Compose for Wear OS + Horologist. Runs today's plan or a freeform session: set logger with ghost targets and big steppers, rest timer that buzzes, pain/undo/skip/add, summary with PRs. |
 
 Phone is the source of truth; the watch caches the active plan and the in-progress
@@ -62,7 +62,7 @@ in `core/.../sync/ForgeWire.kt`: versioned JSON, with unknown fields ignored.
 | 3.3 phone history | `mobile/.../ui/HistoryScreen.kt`, `mobile/.../data/ForgeRepository.kt` |
 | 3.6 Health Connect write of completed workouts | `mobile/.../health/HealthConnectWriter.kt` |
 | 3.6 phone ↔ watch sync (plans out, sessions back) | `core/.../sync/`, `mobile/.../sync/`, `wear/.../sync/`, `wear/.../workout/` |
-| Sample plan (Push A / Pull A / Legs A) | `core/.../data/SampleData.kt` |
+| Built-in exercise library (35 exercises, fully tagged) | `core/.../data/ExerciseLibrary.kt` |
 
 Every `:core` behaviour above has JUnit 5 tests under `core/src/test/` — they are
 Phase 1's verification (run them with `:core:test`).
@@ -73,8 +73,10 @@ Phase 1's verification (run them with `:core:test`).
   (`mobile/.../data/db/`; phone = source of truth): sessions, sets, the goal
   profile, weigh-ins and body-composition inputs. The health profile is not in
   the database: it is an AES-256-GCM file whose key lives in the Android
-  Keystore, kept out of backups (`mobile/.../data/secure/`). History fills
-  from sessions synced from the watch, so it starts empty. The demo seed is gone.
+  Keystore, kept out of backups (`mobile/.../data/secure/`). Nothing is
+  pre-filled: routines, schedule and history start empty and fill with the
+  user's own data. Until the routine builder lands, the watch offers freeform
+  sessions from the exercise library.
 - **Health Connect** writes finished workouts once permission is granted from
   Home. Reads (sleep/HRV for readiness) are Phase 2.
 - **Watch session**: no live heart rate yet (Health Services), and no ongoing
